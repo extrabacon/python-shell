@@ -71,6 +71,7 @@ export interface Options extends SpawnOptions {
 export class PythonShellError extends Error {
   traceback: string | Buffer;
   exitCode?: number;
+  exitSignal?: string;
 }
 
 export class PythonShellErrorWithLogs extends PythonShellError {
@@ -258,8 +259,15 @@ export class PythonShell extends EventEmitter {
         return;
 
       let err: PythonShellError;
-      if (self.exitCode && self.exitCode !== 0) {
-        if (errorData) {
+      if ((self.exitCode && self.exitCode !== 0) || self.exitSignal) {
+        if (self.exitSignal) {
+          // the process was killed by a signal (e.g. by the OS when it
+          // runs out of memory), so there is no exit code to report
+          err = new PythonShellError(
+            'process exited with signal ' + self.exitSignal,
+          );
+          if (errorData) err.traceback = errorData;
+        } else if (errorData) {
           err = self.parseError(errorData);
         } else {
           err = new PythonShellError(
@@ -272,6 +280,7 @@ export class PythonShell extends EventEmitter {
           script: self.scriptPath,
           args: scriptArgs.length ? scriptArgs : null,
           exitCode: self.exitCode,
+          exitSignal: self.exitSignal,
         });
         // do not emit error if only a callback is used
         if (self.listeners('pythonError').length || !self._endCallback) {
