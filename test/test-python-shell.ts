@@ -1,7 +1,8 @@
 import * as should from 'should';
 import { PythonShell } from '..';
 import { sep, join } from 'path';
-import { EOL as newline } from 'os';
+import { EOL as newline, tmpdir } from 'os';
+import { readdirSync } from 'fs';
 import { chdir, cwd } from 'process';
 
 describe('PythonShell', function () {
@@ -152,6 +153,25 @@ describe('PythonShell', function () {
         // reset to match initial value
         scriptPath: pythonFolder,
       };
+    });
+  });
+
+  describe('temporary files', function () {
+    function tempFiles() {
+      return readdirSync(tmpdir()).filter((name) =>
+        name.startsWith('pythonShell'),
+      );
+    }
+
+    it('checkSyntax and runString remove their temporary files', async function () {
+      PythonShell.defaultOptions = {};
+      const before = tempFiles();
+      await PythonShell.checkSyntax('x=1');
+      await PythonShell.runString('print("hello")');
+      // give the fire-and-forget unlink in runString a tick to finish
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      PythonShell.defaultOptions = { scriptPath: pythonFolder };
+      tempFiles().should.eql(before);
     });
   });
 
