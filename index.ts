@@ -9,7 +9,7 @@ import {
 import { EOL as newline, tmpdir } from 'os';
 import { join, sep } from 'path';
 import { Readable, Transform, TransformCallback, Writable } from 'stream';
-import { writeFile, writeFileSync } from 'fs';
+import { unlink, writeFile, writeFileSync } from 'fs';
 import { promisify } from 'util';
 
 function toArray<T>(source?: T | T[]): T[] {
@@ -317,9 +317,15 @@ export class PythonShell extends EventEmitter {
     const filePath = tmpdir() + sep + `pythonShellSyntaxCheck${randomInt}.py`;
 
     const writeFilePromise = promisify(writeFile);
-    return writeFilePromise(filePath, code).then(() => {
-      return this.checkSyntaxFile(filePath);
-    });
+    const unlinkPromise = promisify(unlink);
+    return writeFilePromise(filePath, code)
+      .then(() => {
+        return this.checkSyntaxFile(filePath);
+      })
+      .finally(() => {
+        // do not leave the temporary file behind
+        return unlinkPromise(filePath).catch(() => {});
+      });
   }
 
   static getPythonPath() {
@@ -374,7 +380,10 @@ export class PythonShell extends EventEmitter {
     const filePath = tmpdir + sep + `pythonShellFile${randomInt}.py`;
     writeFileSync(filePath, code);
 
-    return PythonShell.run(filePath, options);
+    return PythonShell.run(filePath, options).finally(() => {
+      // do not leave the temporary file behind
+      unlink(filePath, () => {});
+    });
   }
 
   static getVersion(pythonPath?: string) {
