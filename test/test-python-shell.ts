@@ -630,6 +630,17 @@ describe('PythonShell', function () {
       });
       pyshell.kill();
     });
+    it('should report an error when the process is killed by a signal', function (done) {
+      let pyshell = new PythonShell('infinite_loop.py');
+      pyshell.end(function (err, code, signal) {
+        should.exist(err);
+        err.message.should.be.exactly('process exited with signal SIGKILL');
+        err.should.have.property('exitSignal', 'SIGKILL');
+        signal.should.be.exactly('SIGKILL');
+        done();
+      });
+      pyshell.kill('SIGKILL');
+    });
     it('kill with correct signal', function (done) {
       let pyshell = new PythonShell('infinite_loop.py');
       pyshell.terminated.should.be.false;
