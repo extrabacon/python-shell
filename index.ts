@@ -189,12 +189,12 @@ export class PythonShell extends EventEmitter {
     this.terminated = false;
     this.childProcess = spawn(pythonPath, this.command, options);
 
-    ['stdout', 'stdin', 'stderr'].forEach(function (name) {
-      self[name] = self.childProcess[name];
-      self.parser &&
-        self[name] &&
-        self[name].setEncoding(options.encoding || 'utf8');
-    });
+        ['stdout', 'stdin', 'stderr'].forEach(function (name) {
+            self[name] = self.childProcess[name];
+            if (self.parser && self[name] && typeof self[name].setEncoding === 'function') {
+                self[name].setEncoding(options.encoding || 'utf8');
+            }
+        });
 
     // Node buffers stdout&stderr in batches regardless of newline placement
     // This is troublesome if you want to recieve distinct individual messages
