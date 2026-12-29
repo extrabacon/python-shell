@@ -218,6 +218,37 @@ PythonShell.run('script.py', null).then((results) => {
 });
 ```
 
+#### `#runSync(script, options)`
+
+Runs a script and returns its messages as an array before the next statement executes.
+This blocks the Node.js event loop until the script exits. Use `run` for concurrent
+work or a `PythonShell` instance for interactive communication.
+
+```typescript
+const messages = PythonShell.runSync('report.py', {
+  scriptPath: 'scripts',
+  args: ['summary'],
+  mode: 'json',
+  input: JSON.stringify({ limit: 10 }) + '\n',
+  timeout: 5000,
+});
+console.log(messages);
+```
+
+The script path, interpreter options, arguments and message parser follow
+`run`. Text and JSON modes parse each nonempty line, including a final line
+without a newline. Binary output is returned as a single `Buffer` in the array.
+Empty or uncaptured stdout produces an empty array.
+
+Pass `input` as a string or buffer for stdin, including any required line
+endings. Output is buffered in memory. Use the Node.js `spawnSync` options
+`maxBuffer` (bytes) and `timeout` (milliseconds) to limit the run.
+
+A nonzero exit throws a `PythonShellError` with the exit code, collected
+`logs` and any Python traceback. If parsing also fails, `logs` contains the
+original lines. Spawn errors, timeouts and buffer limits retain their Node.js
+error codes.
+
 #### `#runString(code, options)`
 
 Runs the Python script and returns a promise. When you handle the promise the argument will be an array of messages emitted from the Python script.
