@@ -305,6 +305,117 @@ describe('PythonShell', function () {
     });
   });
 
+  describe('#runSync(script, options)', function () {
+    const echoBytes =
+      'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())';
+
+    it('returns messages directly using the default script folder and literal arguments', function () {
+      const args = ['one argument', 'a & b', 'quoted "text"'];
+      const result = PythonShell.runSync('echo_args.py', {
+        pythonOptions: ['-u'],
+        args,
+      });
+      result.should.eql(args);
+    });
+
+    it('parses JSON messages and closes stdin after the given input', function () {
+      const result = PythonShell.runSync('echo_json.py', {
+        mode: 'json',
+        input: '{"value":1}\nfalse\nnull\n',
+      });
+      result.should.eql([{ value: 1 }, false, null]);
+    });
+
+    it('passes each line and the unterminated final message to a custom parser', function () {
+      const result = PythonShell.runSync('-c', {
+        scriptPath: '',
+        args: [echoBytes],
+        input: 'first\r\nsecond\nlast',
+        parser: (line) => line.toUpperCase(),
+      });
+      result.should.eql(['FIRST', 'SECOND', 'LAST']);
+    });
+
+    it('returns a single buffer in binary mode without splitting on newlines', function () {
+      const input = Buffer.from([0, 10, 255]);
+      const result = PythonShell.runSync('-c', {
+        scriptPath: '',
+        args: [echoBytes],
+        input,
+        mode: 'binary',
+      });
+      result.should.eql([input]);
+    });
+
+    it('does not treat stderr as a failure when the script succeeds', function () {
+      PythonShell.runSync('stderrLogging.py').should.eql([]);
+    });
+
+    it('can run without captured output', function () {
+      PythonShell.runSync('exit-code.py', { stdio: 'ignore' }).should.eql([]);
+    });
+
+    it('includes previously printed messages and Python traceback on failure', function () {
+      should(() => PythonShell.runSync('echo_hi_then_error.py')).throw({
+        message: 'Exception: fibble-fah',
+        logs: ['hi'],
+        exitCode: 1,
+        script: join(pythonFolder, 'echo_hi_then_error.py'),
+        stack: /----- Python Traceback -----/,
+      });
+    });
+
+    it('reports nonzero exit codes without stderr', function () {
+      should(() => PythonShell.runSync('exit-code.py', { args: ['7'] })).throw({
+        exitCode: 7,
+        args: ['7'],
+        logs: [],
+      });
+    });
+
+    it('preserves the original spawn error for an invalid interpreter', function () {
+      should(() =>
+        PythonShell.runSync('echo_args.py', {
+          pythonPath: 'missing-python-shell-test',
+        }),
+      ).throw({ code: 'ENOENT' });
+    });
+
+    it('throws on malformed JSON', function () {
+      should(() =>
+        PythonShell.runSync('echo_args.py', {
+          args: ['invalid'],
+          mode: 'json',
+        }),
+      ).throw(SyntaxError);
+    });
+
+    it('keeps the Python failure when stdout is not valid JSON', function () {
+      should(() =>
+        PythonShell.runSync('echo_hi_then_error.py', { mode: 'json' }),
+      ).throw({ message: 'Exception: fibble-fah', logs: ['hi'], exitCode: 1 });
+    });
+
+    it('does not return partial messages when maxBuffer is exceeded', function () {
+      should(() =>
+        PythonShell.runSync('echo_args.py', {
+          args: ['larger than the limit'],
+          maxBuffer: 4,
+        }),
+      ).throw({ code: 'ENOBUFS' });
+    });
+
+    it('reports a timeout instead of returning an empty array', function () {
+      should(() =>
+        PythonShell.runSync('-c', {
+          scriptPath: '',
+          args: ['import time; time.sleep(1)'],
+          timeout: 50,
+        }),
+      ).throw({ code: 'ETIMEDOUT' });
+    });
+  });
+
   describe('.send(message)', function () {
     it('should send string messages when mode is "text"', function (done) {
       let pyshell = new PythonShell('echo_text.py', {

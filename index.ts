@@ -2,7 +2,9 @@ import { EventEmitter } from 'events';
 import {
   ChildProcess,
   spawn,
+  spawnSync,
   SpawnOptions,
+  SpawnSyncOptions,
   exec,
   execSync,
 } from 'child_process';
@@ -66,6 +68,41 @@ export interface Options extends SpawnOptions {
    * arguments to your program
    */
   args?: string[];
+}
+
+export type RunSyncOptions = Options &
+  Pick<SpawnSyncOptions, 'input' | 'maxBuffer'>;
+
+function resolve(
+  type: 'format' | 'parse',
+  value: string | ((data: string) => any),
+) {
+  if (typeof value === 'string') return PythonShell[type][value];
+  if (typeof value === 'function') return value;
+}
+
+function prepareScript(scriptPath: string, options?: RunSyncOptions) {
+  if (scriptPath.trim().length === 0)
+    throw Error(
+      'scriptPath cannot be empty! You must give a script for python to run',
+    );
+
+  options = <RunSyncOptions>extend({}, PythonShell.defaultOptions, options);
+  const pythonPath = options.pythonPath || PythonShell.defaultPythonPath;
+  const pythonOptions = toArray(options.pythonOptions);
+  const args = toArray(options.args);
+  const script = join(options.scriptPath || '', scriptPath);
+  const mode = options.mode || 'text';
+  return {
+    options,
+    pythonPath,
+    pythonOptions,
+    args,
+    script,
+    command: pythonOptions.concat(script, args),
+    mode,
+    parser: resolve('parse', options.parser || mode),
+  };
 }
 
 export class PythonShellError extends Error {
@@ -149,45 +186,21 @@ export class PythonShell extends EventEmitter {
   ) {
     super();
 
-    /**
-     * returns either pythonshell func (if val string) or custom func (if val Function)
-     */
-    function resolve(type, val: string | Function) {
-      if (typeof val === 'string') {
-        // use a built-in function using its name
-        return PythonShell[type][val];
-      } else if (typeof val === 'function') {
-        // use a custom function
-        return val;
-      }
-    }
-
-    if (scriptPath.trim().length == 0)
-      throw Error(
-        'scriptPath cannot be empty! You must give a script for python to run',
-      );
-
+    const config = prepareScript(scriptPath, options);
     let self = this;
     let errorData = '';
     EventEmitter.call(this);
 
-    options = <Options>extend({}, PythonShell.defaultOptions, options);
-    let pythonPath: string;
-    if (!options.pythonPath) {
-      pythonPath = PythonShell.defaultPythonPath;
-    } else pythonPath = options.pythonPath;
-    let pythonOptions = toArray(options.pythonOptions);
-    let scriptArgs = toArray(options.args);
-
-    this.scriptPath = join(options.scriptPath || '', scriptPath);
-    this.command = pythonOptions.concat(this.scriptPath, scriptArgs);
-    this.mode = options.mode || 'text';
+    options = config.options;
+    this.scriptPath = config.script;
+    this.command = config.command;
+    this.mode = config.mode;
     this.formatter = resolve('format', options.formatter || this.mode);
-    this.parser = resolve('parse', options.parser || this.mode);
+    this.parser = config.parser;
     // We don't expect users to ever format stderr as JSON so we default to text mode
     this.stderrParser = resolve('parse', options.stderrParser || 'text');
     this.terminated = false;
-    this.childProcess = spawn(pythonPath, this.command, options);
+    this.childProcess = spawn(config.pythonPath, this.command, options);
 
     ['stdout', 'stdin', 'stderr'].forEach(function (name) {
       self[name] = self.childProcess[name];
@@ -259,20 +272,7 @@ export class PythonShell extends EventEmitter {
 
       let err: PythonShellError;
       if (self.exitCode && self.exitCode !== 0) {
-        if (errorData) {
-          err = self.parseError(errorData);
-        } else {
-          err = new PythonShellError(
-            'process exited with code ' + self.exitCode,
-          );
-        }
-        err = <PythonShellError>extend(err, {
-          executable: pythonPath,
-          options: pythonOptions.length ? pythonOptions : null,
-          script: self.scriptPath,
-          args: scriptArgs.length ? scriptArgs : null,
-          exitCode: self.exitCode,
-        });
+        err = PythonShell.createError(config, errorData, self.exitCode);
         // do not emit error if only a callback is used
         if (self.listeners('pythonError').length || !self._endCallback) {
           self.emit('pythonError', err);
@@ -363,6 +363,50 @@ export class PythonShell extends EventEmitter {
   }
 
   /**
+   * Runs a script to completion, blocking the Node.js event loop.
+   * Returns the collected messages, or a single buffer for binary output.
+   */
+  static runSync(scriptPath: string, options?: RunSyncOptions): any[] {
+    const config = prepareScript(scriptPath, options);
+    const { encoding = 'utf8', ...spawnOptions } = config.options;
+    if (typeof spawnOptions.input === 'string') {
+      spawnOptions.input = Buffer.from(spawnOptions.input, encoding);
+    }
+    const result = spawnSync(config.pythonPath, config.command, spawnOptions);
+    if (result.error) throw result.error;
+
+    let output = [];
+    if (result.stdout?.length) {
+      if (config.parser) {
+        const lines = result.stdout
+          .toString(encoding)
+          .split(/\r?\n/)
+          .filter(Boolean);
+        try {
+          output = lines.map((line) => config.parser(line));
+        } catch (error) {
+          if (result.status === 0) throw error;
+          // Keep stdout for diagnostics without hiding the Python traceback.
+          output = lines;
+        }
+      } else if (config.mode === 'binary') {
+        output.push(result.stdout);
+      }
+    }
+
+    if (result.status !== 0) {
+      const error = PythonShell.createError(
+        config,
+        result.stderr?.toString(encoding),
+        result.status,
+        result.signal,
+      );
+      throw Object.assign(error, { logs: output, exitSignal: result.signal });
+    }
+    return output;
+  }
+
+  /**
    * Runs the inputted string of python code and returns collected messages as a promise. DO NOT ALLOW UNTRUSTED USER INPUT HERE!
    * @param code   The python code to execute
    * @param options  The execution options
@@ -387,12 +431,31 @@ export class PythonShell extends EventEmitter {
     return execSync(pythonPath + ' --version').toString();
   }
 
+  private static createError(
+    config: ReturnType<typeof prepareScript>,
+    stderr: string,
+    exitCode: number,
+    signal?: string,
+  ) {
+    const reason = signal
+      ? 'process terminated by signal ' + signal
+      : 'process exited with code ' + exitCode;
+    const error = PythonShell.parseError(stderr || reason);
+    return Object.assign(error, {
+      executable: config.pythonPath,
+      options: config.pythonOptions.length ? config.pythonOptions : null,
+      script: config.script,
+      args: config.args.length ? config.args : null,
+      exitCode,
+    });
+  }
+
   /**
    * Parses an error thrown from the Python process through stderr
    * @param  {string|Buffer} data The stderr contents to parse
    * @return {Error} The parsed error with extended stack trace when traceback is available
    */
-  private parseError(data: string | Buffer) {
+  private static parseError(data: string | Buffer) {
     let text = '' + data;
     let error: PythonShellError;
 
